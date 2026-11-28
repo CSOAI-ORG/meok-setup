@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import readline from "node:readline";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -187,6 +188,14 @@ function buildMcpEntry(serverName, launch) {
   return { command: "uvx", args: ["--from", l.pypi, ...withArgs, l.script] };
 }
 
+function isLegacyMcpEntry(entry, serverName) {
+  return isDeepStrictEqual(entry, {
+    command: "python",
+    args: ["-m", serverName.replace(/-/g, "_")],
+    env: { MEOK_API_KEY: "${MEOK_API_KEY}" },
+  });
+}
+
 function expandPack(packs, packKey) {
   const pack = packs[packKey];
   const list = pack.servers[0] === "*"
@@ -317,6 +326,7 @@ ${c.dim("───────────────────────�
   const configSection = getConfigSection(config, clientKey);
 
   let successCount = 0;
+  let updatedCount = 0;
   let skipCount = 0;
 
   for (const serverName of servers) {
@@ -329,25 +339,28 @@ ${c.dim("───────────────────────�
         console.log(c.dim(`  Skipped ${serverName} (not installed)`));
         skipCount++;
       }
+    } else if (!configSection[serverName]) {
+      configSection[serverName] = buildMcpEntry(serverName, launch);
+      console.log(c.ok(`Added ${serverName}`));
+      successCount++;
+    } else if (isLegacyMcpEntry(configSection[serverName], serverName)) {
+      configSection[serverName] = buildMcpEntry(serverName, launch);
+      console.log(c.ok(`Updated legacy entry: ${serverName}`));
+      updatedCount++;
     } else {
-      if (configSection[serverName]) {
-        console.log(c.dim(`  Skipped ${serverName} (already installed)`));
-        skipCount++;
-      } else {
-        configSection[serverName] = buildMcpEntry(serverName, launch);
-        console.log(c.ok(`Added ${serverName}`));
-        successCount++;
-      }
+      console.log(c.dim(`  Skipped ${serverName} (already installed)`));
+      skipCount++;
     }
   }
 
-  if (successCount > 0 || isDryRun) {
+  if (successCount > 0 || updatedCount > 0 || isDryRun) {
     writeConfig(client.configPath, config, isDryRun);
   }
 
   console.log(`
 ${c.bold(`${c.green("✓")} Done!`)}
   ${action === "Install" ? "Added" : "Removed"}: ${c.cyan(successCount.toString())} servers
+  ${updatedCount > 0 ? `Updated: ${c.cyan(updatedCount.toString())} legacy servers` : ""}
   ${skipCount > 0 ? `Skipped: ${c.dim(skipCount.toString())} servers` : ""}
 `);
 

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,17 +13,19 @@ const CLI = join(ROOT, "bin", "meok-setup.js");
 const packs = JSON.parse(readFileSync(join(ROOT, "packs.json"), "utf8"));
 const { servers } = JSON.parse(readFileSync(join(ROOT, "servers.json"), "utf8"));
 
-function run(args) {
-  const home = mkdtempSync(join(resolve(tmpdir()), "meok-setup-"));
+function run(args, home = mkdtempSync(join(resolve(tmpdir()), "meok-setup-"))) {
   const out = execFileSync(process.execPath, [CLI, ...args], { env: { ...process.env, HOME: home, NO_COLOR: "1" }, encoding: "utf8" });
   return { home, out };
 }
 // macOS: VS Code config path has no hidden directory; elsewhere use Cursor.
 const CLIENT = platform() === "darwin" ? "vscode" : "cursor";
-function readEntries(home) {
-  const f = CLIENT === "vscode"
+function configPath(home) {
+  return CLIENT === "vscode"
     ? join(home, "Library", "Application Support", "Code", "User", "settings.json")
     : join(home, ".cursor", "mcp.json");
+}
+function readEntries(home) {
+  const f = configPath(home);
   if (!existsSync(f)) return null;
   const cfg = JSON.parse(readFileSync(f, "utf8"));
   return CLIENT === "vscode" ? cfg.mcp.servers : cfg.mcpServers;
@@ -77,4 +79,41 @@ test("--dry-run writes no file; uninstall removes what install added", () => {
 test("no subscription or tier pricing is printed", () => {
   const { out } = run(["--pack", "governance", "--client", CLIENT, "--yes"]);
   assert.ok(!/£79|\$99|\$499|Subscribe|buy\.stripe\.com|Pro tier/i.test(out), out);
+});
+
+test("install repairs only unchanged legacy MEOK entries and backs up the original", () => {
+  const args = ["--pack", "governance", "--client", CLIENT];
+  const { home } = run([...args, "--yes"]);
+  const file = configPath(home);
+  const name = "gdpr-compliance-ai-mcp";
+  const customName = "iso-27001-ai-mcp";
+  const repaired = readEntries(home)[name];
+  function legacyEntry(serverName) {
+    return {
+      args: ["-m", serverName.replace(/-/g, "_")],
+      env: { MEOK_API_KEY: "${MEOK_API_KEY}" },
+      command: "python",
+    };
+  }
+  const customized = { ...legacyEntry(customName), disabled: true };
+  const entries = { ...readEntries(home), [name]: legacyEntry(name), [customName]: customized };
+  const config = CLIENT === "vscode" ? { mcp: { servers: entries } } : { mcpServers: entries };
+  const original = JSON.stringify(config, null, 2);
+  writeFileSync(file, original);
+
+  const dry = run([...args, "--dry-run"], home);
+  assert.match(dry.out, /Updated legacy entry: gdpr-compliance-ai-mcp/);
+  assert.equal(readFileSync(file, "utf8"), original);
+  assert.equal(existsSync(`${file}.bak`), false);
+
+  const upgrade = run([...args, "--yes"], home);
+  assert.match(upgrade.out, /Updated legacy entry: gdpr-compliance-ai-mcp/);
+  assert.equal(readFileSync(`${file}.bak`, "utf8"), original);
+  assert.deepEqual(readEntries(home), { ...entries, [name]: repaired });
+
+  const after = readFileSync(file, "utf8");
+  const repeat = run([...args, "--yes"], home);
+  assert.doesNotMatch(repeat.out, /Updated legacy entry:/);
+  assert.equal(readFileSync(file, "utf8"), after);
+  assert.equal(readFileSync(`${file}.bak`, "utf8"), original);
 });
