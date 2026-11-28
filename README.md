@@ -17,6 +17,10 @@ npx meok-setup --uninstall --pack governance
 
 Requires Node 18+ and [uv](https://docs.astral.sh/uv/) on the machine running the MCP client.
 
+## Upgrade an existing install
+
+Rerun the original install command for your client and pack. The installer updates unchanged MEOK entries that still use the old Python launch command. It keeps custom entries and backs up the client configuration before writing. Add `--dry-run` to preview the changes.
+
 ## What gets written
 
 One entry per server, for example:
